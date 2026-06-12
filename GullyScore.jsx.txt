@@ -1,0 +1,2469 @@
+import React, { useState, useEffect, useMemo } from "react";
+import {
+  Home, Users, Trophy, History, Plus, ChevronLeft, ChevronRight,
+  Undo2, Edit3, Share2, Download, X, Check, Play, Award,
+  TrendingUp, Target, Zap, Moon, Sun, Search, Calendar
+} from "lucide-react";
+
+/* ============================================================
+   GULLYSCORE — Gully Cricket Scoring App
+   Single-file React app, localStorage persistence
+   ============================================================ */
+
+const STORAGE_KEY = "gullyscore_data_v1";
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+const defaultData = () => ({
+  teams: [
+    {
+      id: "t_csk",
+      name: "Chandni Chowk Challengers",
+      shortName: "CCC",
+      color: "#FFD23F",
+      players: ["Rohit S", "Vikas K", "Aman G", "Sahil M", "Deepak R", "Tarun P", "Karan S", "Manish V", "Yash T", "Rahul B", "Nitin J"],
+    },
+    {
+      id: "t_rcb",
+      name: "Royal Galli Bulls",
+      shortName: "RGB",
+      color: "#FF4C4C",
+      players: ["Aditya N", "Sumit K", "Gaurav D", "Vivek S", "Pankaj M", "Ankit R", "Lokesh T", "Harsh V", "Mohit J", "Sandeep K", "Raju P"],
+    },
+    {
+      id: "t_msd",
+      name: "Sector 7 Strikers",
+      shortName: "S7S",
+      color: "#37D67A",
+      players: ["Pawan K", "Ritik G", "Naveen S", "Ajay R", "Bhanu P", "Suraj M", "Kuldeep T", "Vishal D", "Akash N", "Dev K", "Tanish B"],
+    },
+  ],
+  matches: [],
+  tournaments: [],
+  activeMatchId: null,
+});
+
+// Build a realistic finished sample match
+function buildSampleMatch(data) {
+  const teamA = data.teams[0];
+  const teamB = data.teams[2];
+  const overs = 6;
+
+  const inningsTemplate = (team, target) => {
+    const battersUsed = team.players.slice(0, 6);
+    const batsmen = {};
+    battersUsed.forEach((p) => {
+      batsmen[p] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+    });
+    const bowlers = {};
+    data.teams.find((t) => t.id !== team.id) // placeholder
+    let totalRuns = 0;
+    let totalWickets = 0;
+    let balls = [];
+    let batterIdx = 0;
+    let strikerA = battersUsed[0];
+    let strikerB = battersUsed[1];
+    let onStrike = strikerA;
+
+    const oppBowlers = (data.teams.find((t) => t.id !== team.id) || data.teams[1]).players.slice(0, 4);
+    let bowlerIdx = 0;
+
+    for (let over = 0; over < overs; over++) {
+      const bowler = oppBowlers[bowlerIdx % oppBowlers.length];
+      bowlerIdx++;
+      if (!bowlers[bowler]) bowlers[bowler] = { overs: 0, runs: 0, wickets: 0, balls: 0 };
+      let legalBalls = 0;
+      while (legalBalls < 6) {
+        if (totalWickets >= 9) break;
+        const r = Math.random();
+        let runs = 0;
+        let isWicket = false;
+        let extra = null;
+
+        if (r < 0.06 && totalRuns > 10) {
+          isWicket = true;
+        } else if (r < 0.10) {
+          extra = "wide";
+        } else if (r < 0.12) {
+          extra = "noball";
+        } else if (r < 0.40) {
+          runs = 1;
+        } else if (r < 0.52) {
+          runs = 2;
+        } else if (r < 0.55) {
+          runs = 3;
+        } else if (r < 0.72) {
+          runs = 4;
+        } else if (r < 0.80) {
+          runs = 6;
+        } else {
+          runs = 0;
+        }
+
+        if (extra === "wide" || extra === "noball") {
+          totalRuns += 1;
+          bowlers[bowler].runs += 1;
+          balls.push({ over: over + 1, ball: legalBalls + 1, runs: 1, extra, batsman: onStrike, bowler });
+          continue;
+        }
+
+        if (isWicket) {
+          totalWickets++;
+          batsmen[onStrike].out = true;
+          batsmen[onStrike].howOut = Math.random() > 0.5 ? `b ${bowler}` : `c & b ${bowler}`;
+          bowlers[bowler].wickets++;
+          legalBalls++;
+          bowlers[bowler].balls++;
+          balls.push({ over: over + 1, ball: legalBalls, runs: 0, wicket: true, batsman: onStrike, bowler });
+          batterIdx += 2;
+          const next = battersUsed[Math.min(batterIdx, battersUsed.length - 1)];
+          if (onStrike === strikerA) strikerA = next;
+          else strikerB = next;
+          onStrike = next;
+          if (!batsmen[onStrike]) batsmen[onStrike] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+          continue;
+        }
+
+        legalBalls++;
+        bowlers[bowler].balls++;
+        totalRuns += runs;
+        bowlers[bowler].runs += runs;
+        batsmen[onStrike].runs += runs;
+        batsmen[onStrike].balls += 1;
+        if (runs === 4) batsmen[onStrike].fours++;
+        if (runs === 6) batsmen[onStrike].sixes++;
+        balls.push({ over: over + 1, ball: legalBalls, runs, batsman: onStrike, bowler });
+        if (runs % 2 === 1) {
+          onStrike = onStrike === strikerA ? strikerB : strikerA;
+        }
+        if (target && totalRuns >= target) break;
+      }
+      bowlers[bowler].overs = Math.floor(bowlers[bowler].balls / 6) + (bowlers[bowler].balls % 6) / 10;
+      onStrike = onStrike === strikerA ? strikerB : strikerA; // swap ends each over
+      if (target && totalRuns >= target) break;
+    }
+
+    return { totalRuns, totalWickets, balls, batsmen, bowlers, ballsFaced: balls.filter(b=>!b.extra).length };
+  };
+
+  const inn1 = inningsTemplate(teamA, null);
+  const inn2 = inningsTemplate(teamB, inn1.totalRuns + 1);
+
+  const winner =
+    inn2.totalRuns > inn1.totalRuns
+      ? teamB
+      : inn2.totalRuns < inn1.totalRuns
+      ? teamA
+      : null;
+
+  let resultText;
+  if (!winner) resultText = "Match Tied";
+  else if (winner.id === teamB.id) {
+    resultText = `${teamB.shortName} won by ${10 - inn2.totalWickets} wicket${10 - inn2.totalWickets === 1 ? "" : "s"}`;
+  } else {
+    resultText = `${teamA.shortName} won by ${inn1.totalRuns - inn2.totalRuns} run${inn1.totalRuns - inn2.totalRuns === 1 ? "" : "s"}`;
+  }
+
+  // top performer
+  const allBatters = [
+    ...Object.entries(inn1.batsmen).map(([name, s]) => ({ name, team: teamA.shortName, ...s })),
+    ...Object.entries(inn2.batsmen).map(([name, s]) => ({ name, team: teamB.shortName, ...s })),
+  ];
+  const topBatter = allBatters.sort((a, b) => b.runs - a.runs)[0];
+
+  return {
+    id: uid(),
+    status: "completed",
+    date: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    overs,
+    teamA: { ...teamA },
+    teamB: { ...teamB },
+    tossWinner: teamA.shortName,
+    inn1: { battingTeam: teamA.shortName, bowlingTeam: teamB.shortName, ...inn1 },
+    inn2: { battingTeam: teamB.shortName, bowlingTeam: teamA.shortName, ...inn2 },
+    result: resultText,
+    winner: winner ? winner.shortName : "Tied",
+    topPerformer: { name: topBatter.name, team: topBatter.team, runs: topBatter.runs, balls: topBatter.balls },
+  };
+}
+
+function loadData() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  const d = defaultData();
+  d.matches.push(buildSampleMatch(d));
+  d.matches.push(buildSampleMatchVariant(d));
+  d.tournaments.push({
+    id: uid(),
+    name: "Sector 7 Premier League",
+    teamIds: [d.teams[0].id, d.teams[1].id, d.teams[2].id],
+    matches: [],
+    createdAt: new Date().toISOString(),
+  });
+  return d;
+}
+
+function buildSampleMatchVariant(data) {
+  const m = buildSampleMatch(data);
+  m.id = uid();
+  m.date = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString();
+  m.teamA = { ...data.teams[1] };
+  m.teamB = { ...data.teams[2] };
+  m.inn1.battingTeam = m.teamA.shortName;
+  m.inn1.bowlingTeam = m.teamB.shortName;
+  m.inn2.battingTeam = m.teamB.shortName;
+  m.inn2.bowlingTeam = m.teamA.shortName;
+  return m;
+}
+
+function saveData(data) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch (e) {}
+}
+
+/* ============================================================
+   HELPERS
+   ============================================================ */
+
+function ballsToOvers(balls) {
+  const o = Math.floor(balls / 6);
+  const b = balls % 6;
+  return `${o}.${b}`;
+}
+
+function runRate(runs, balls) {
+  if (balls === 0) return "0.00";
+  return ((runs / balls) * 6).toFixed(2);
+}
+
+function formatDate(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function newInningsState(battingTeam, bowlingTeam) {
+  return {
+    battingTeam: battingTeam.shortName,
+    bowlingTeam: bowlingTeam.shortName,
+    totalRuns: 0,
+    totalWickets: 0,
+    balls: [], // {runs, extra, wicket, batsman, bowler, over, ball}
+    batsmen: {}, // name -> {runs, balls, fours, sixes, out, howOut}
+    bowlers: {}, // name -> {runs, balls, wickets}
+    strikerIdx: 0,
+    nonStrikerIdx: 1,
+    currentBowler: null,
+    nextBatterIdx: 2,
+    legalBallsThisOver: 0,
+    completedOvers: 0,
+  };
+}
+
+/* ============================================================
+   ROOT APP
+   ============================================================ */
+
+export default function App() {
+  const [data, setData] = useState(loadData);
+  const [tab, setTab] = useState("dashboard");
+  const [view, setView] = useState({ name: "dashboard" }); // routing-ish
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem("gullyscore_theme") !== "light";
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    saveData(data);
+  }, [data]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("gullyscore_theme", dark ? "dark" : "light");
+    } catch {}
+    document.documentElement.classList.toggle("gs-dark", dark);
+    document.documentElement.classList.toggle("gs-light", !dark);
+  }, [dark]);
+
+  const update = (fn) => setData((prev) => fn(structuredClone(prev)));
+
+  return (
+    <div className={`gs-root ${dark ? "dark" : "light"}`}>
+      <style>{CSS}</style>
+      <div className="gs-app">
+        <Header dark={dark} setDark={setDark} view={view} setView={setView} />
+        <main className="gs-main">
+          {view.name === "dashboard" && (
+            <Dashboard data={data} setView={setView} />
+          )}
+          {view.name === "teams" && (
+            <TeamsScreen data={data} update={update} />
+          )}
+          {view.name === "newmatch" && (
+            <NewMatchScreen data={data} update={update} setView={setView} />
+          )}
+          {view.name === "live" && (
+            <LiveMatchScreen data={data} update={update} setView={setView} matchId={view.matchId} />
+          )}
+          {view.name === "history" && (
+            <HistoryScreen data={data} setView={setView} />
+          )}
+          {view.name === "scorecard" && (
+            <ScorecardScreen data={data} setView={setView} matchId={view.matchId} />
+          )}
+          {view.name === "tournaments" && (
+            <TournamentsScreen data={data} update={update} setView={setView} />
+          )}
+          {view.name === "tournament" && (
+            <TournamentDetailScreen data={data} update={update} setView={setView} tourId={view.tourId} />
+          )}
+        </main>
+        <BottomNav view={view} setView={setView} />
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   HEADER
+   ============================================================ */
+
+function Header({ dark, setDark, view, setView }) {
+  const titles = {
+    dashboard: "GullyScore",
+    teams: "Teams",
+    newmatch: "New Match",
+    live: "Live Match",
+    history: "Match History",
+    scorecard: "Scorecard",
+    tournaments: "Tournaments",
+    tournament: "Tournament",
+  };
+  const showBack = view.name !== "dashboard";
+
+  return (
+    <header className="gs-header">
+      <div className="gs-header-inner">
+        {showBack ? (
+          <button className="gs-iconbtn" onClick={() => setView({ name: "dashboard" })} aria-label="Back to dashboard">
+            <ChevronLeft size={22} />
+          </button>
+        ) : (
+          <div className="gs-logo">
+            <span className="gs-logo-ball">🏏</span>
+          </div>
+        )}
+        <h1 className="gs-title">{titles[view.name] || "GullyScore"}</h1>
+        <button className="gs-iconbtn" onClick={() => setDark((d) => !d)} aria-label="Toggle theme">
+          {dark ? <Sun size={20} /> : <Moon size={20} />}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+/* ============================================================
+   BOTTOM NAV
+   ============================================================ */
+
+function BottomNav({ view, setView }) {
+  const items = [
+    { name: "dashboard", icon: Home, label: "Home" },
+    { name: "teams", icon: Users, label: "Teams" },
+    { name: "newmatch", icon: Plus, label: "New", primary: true },
+    { name: "tournaments", icon: Trophy, label: "Cups" },
+    { name: "history", icon: History, label: "History" },
+  ];
+  return (
+    <nav className="gs-bottomnav">
+      {items.map((it) => {
+        const Icon = it.icon;
+        const active = view.name === it.name;
+        if (it.primary) {
+          return (
+            <button
+              key={it.name}
+              className="gs-nav-fab"
+              onClick={() => setView({ name: it.name })}
+              aria-label={it.label}
+            >
+              <Icon size={26} strokeWidth={2.5} />
+            </button>
+          );
+        }
+        return (
+          <button
+            key={it.name}
+            className={`gs-nav-item ${active ? "active" : ""}`}
+            onClick={() => setView({ name: it.name })}
+          >
+            <Icon size={20} />
+            <span>{it.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/* ============================================================
+   DASHBOARD
+   ============================================================ */
+
+function Dashboard({ data, setView }) {
+  const ongoing = data.matches.filter((m) => m.status === "live");
+  const recent = data.matches.filter((m) => m.status === "completed").slice(0, 4);
+  const tournaments = data.tournaments.slice(0, 2);
+
+  return (
+    <div className="gs-page">
+      <div className="gs-hero">
+        <div className="gs-hero-text">
+          <p className="gs-hero-eyebrow">अपनी गली, अपना स्कोर</p>
+          <h2 className="gs-hero-title">हर बॉल, हर रन — track कीजिए!</h2>
+        </div>
+        <button className="gs-hero-btn" onClick={() => setView({ name: "newmatch" })}>
+          <Play size={18} fill="currentColor" />
+          नया मैच शुरू करें
+        </button>
+      </div>
+
+      {ongoing.length > 0 && (
+        <Section title="चालू मैच (Live)" icon={<Zap size={16} />}>
+          {ongoing.map((m) => (
+            <LiveMatchCard key={m.id} match={m} onClick={() => setView({ name: "live", matchId: m.id })} />
+          ))}
+        </Section>
+      )}
+
+      <Section title="हाल के मैच" icon={<History size={16} />} action={recent.length > 0 ? () => setView({ name: "history" }) : null}>
+        {recent.length === 0 ? (
+          <EmptyState text="अभी तक कोई मैच पूरा नहीं हुआ है। नया मैच शुरू करें!" />
+        ) : (
+          recent.map((m) => (
+            <RecentMatchCard key={m.id} match={m} onClick={() => setView({ name: "scorecard", matchId: m.id })} />
+          ))
+        )}
+      </Section>
+
+      <Section title="टूर्नामेंट्स" icon={<Trophy size={16} />} action={() => setView({ name: "tournaments" })}>
+        {tournaments.length === 0 ? (
+          <EmptyState text="कोई टूर्नामेंट नहीं बना है।" />
+        ) : (
+          tournaments.map((t) => (
+            <div key={t.id} className="gs-card gs-tour-card" onClick={() => setView({ name: "tournament", tourId: t.id })}>
+              <div className="gs-tour-icon"><Trophy size={20} /></div>
+              <div>
+                <div className="gs-card-title">{t.name}</div>
+                <div className="gs-card-sub">{t.teamIds.length} टीमें · {t.matches.length} मैच</div>
+              </div>
+              <ChevronRight size={18} className="gs-chevron" />
+            </div>
+          ))
+        )}
+      </Section>
+
+      <Section title="आपकी टीमें" icon={<Users size={16} />} action={() => setView({ name: "teams" })}>
+        <div className="gs-team-strip">
+          {data.teams.map((t) => (
+            <div key={t.id} className="gs-team-chip" style={{ "--team-color": t.color }}>
+              <div className="gs-team-chip-badge">{t.shortName.slice(0, 2)}</div>
+              <div className="gs-team-chip-name">{t.shortName}</div>
+            </div>
+          ))}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+function Section({ title, icon, action, children }) {
+  return (
+    <section className="gs-section">
+      <div className="gs-section-head">
+        <h3>{icon}{title}</h3>
+        {action && (
+          <button className="gs-link-btn" onClick={action}>
+            सभी देखें <ChevronRight size={14} />
+          </button>
+        )}
+      </div>
+      <div className="gs-section-body">{children}</div>
+    </section>
+  );
+}
+
+function EmptyState({ text }) {
+  return <div className="gs-empty">{text}</div>;
+}
+
+function LiveMatchCard({ match, onClick }) {
+  const inn = match.currentInnings === 2 ? match.inn2 : match.inn1;
+  const battingName = inn.battingTeam;
+  return (
+    <div className="gs-card gs-live-card" onClick={onClick}>
+      <div className="gs-live-badge"><span className="gs-pulse-dot" />LIVE</div>
+      <div className="gs-live-teams">
+        <strong>{match.teamA.shortName}</strong> vs <strong>{match.teamB.shortName}</strong>
+      </div>
+      <div className="gs-live-score">
+        {battingName} <span className="gs-score-big">{inn.totalRuns}/{inn.totalWickets}</span>
+        <span className="gs-overs-tag">({ballsToOvers(inn.balls.filter(b=>!b.extra || (b.extra!=='wide'&&b.extra!=='noball')).length)} ov)</span>
+      </div>
+      <div className="gs-live-foot">टैप करें — स्कोरिंग जारी रखें →</div>
+    </div>
+  );
+}
+
+function RecentMatchCard({ match, onClick }) {
+  return (
+    <div className="gs-card gs-recent-card" onClick={onClick}>
+      <div className="gs-recent-top">
+        <span className="gs-recent-date"><Calendar size={12} /> {formatDate(match.date)}</span>
+        <span className="gs-recent-overs">{match.overs} ओवर्स</span>
+      </div>
+      <div className="gs-recent-teams">
+        <TeamLine name={match.teamA.shortName} runs={match.inn1.battingTeam === match.teamA.shortName ? match.inn1 : match.inn2} winner={match.winner} />
+        <TeamLine name={match.teamB.shortName} runs={match.inn1.battingTeam === match.teamB.shortName ? match.inn1 : match.inn2} winner={match.winner} />
+      </div>
+      <div className="gs-recent-result">{match.result}</div>
+      {match.topPerformer && (
+        <div className="gs-top-performer">
+          <Award size={14} />
+          <span>{match.topPerformer.name}</span>
+          <span className="gs-tp-stat">{match.topPerformer.runs} ({match.topPerformer.balls})</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TeamLine({ name, runs, winner }) {
+  const isWinner = winner === name;
+  return (
+    <div className={`gs-team-line ${isWinner ? "winner" : ""}`}>
+      <span>{name} {isWinner && <Check size={13} className="gs-win-check" />}</span>
+      <span className="gs-team-line-score">{runs.totalRuns}/{runs.totalWickets} ({ballsToOvers(runs.balls.filter(b=>!(b.extra==='wide'||b.extra==='noball')).length)})</span>
+    </div>
+  );
+}
+
+/* ============================================================
+   TEAMS SCREEN
+   ============================================================ */
+
+function TeamsScreen({ data, update }) {
+  const [editing, setEditing] = useState(null); // team id or "new"
+  const [name, setName] = useState("");
+  const [shortName, setShortName] = useState("");
+  const [color, setColor] = useState("#37D67A");
+  const [playerInput, setPlayerInput] = useState("");
+  const [players, setPlayers] = useState([]);
+
+  const startNew = () => {
+    setEditing("new");
+    setName("");
+    setShortName("");
+    setColor(palette[Math.floor(Math.random() * palette.length)]);
+    setPlayers([]);
+    setPlayerInput("");
+  };
+
+  const startEdit = (team) => {
+    setEditing(team.id);
+    setName(team.name);
+    setShortName(team.shortName);
+    setColor(team.color);
+    setPlayers([...team.players]);
+    setPlayerInput("");
+  };
+
+  const addPlayer = () => {
+    const v = playerInput.trim();
+    if (!v) return;
+    setPlayers((p) => [...p, v]);
+    setPlayerInput("");
+  };
+
+  const removePlayer = (idx) => setPlayers((p) => p.filter((_, i) => i !== idx));
+
+  const save = () => {
+    if (!name.trim() || !shortName.trim()) return;
+    update((d) => {
+      if (editing === "new") {
+        d.teams.push({ id: uid(), name: name.trim(), shortName: shortName.trim().toUpperCase().slice(0, 4), color, players });
+      } else {
+        const t = d.teams.find((t) => t.id === editing);
+        t.name = name.trim();
+        t.shortName = shortName.trim().toUpperCase().slice(0, 4);
+        t.color = color;
+        t.players = players;
+      }
+      return d;
+    });
+    setEditing(null);
+  };
+
+  const deleteTeam = (id) => {
+    update((d) => {
+      d.teams = d.teams.filter((t) => t.id !== id);
+      return d;
+    });
+  };
+
+  if (editing) {
+    return (
+      <div className="gs-page">
+        <div className="gs-form-card">
+          <h3 className="gs-form-title">{editing === "new" ? "नई टीम बनाएं" : "टीम एडिट करें"}</h3>
+
+          <label className="gs-label">टीम का नाम</label>
+          <input className="gs-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="जैसे: Galli Gully Tigers" />
+
+          <label className="gs-label">शॉर्ट नाम (max 4 letters)</label>
+          <input className="gs-input" value={shortName} onChange={(e) => setShortName(e.target.value.toUpperCase())} maxLength={4} placeholder="GGT" />
+
+          <label className="gs-label">टीम का रंग</label>
+          <div className="gs-color-row">
+            {palette.map((c) => (
+              <button
+                key={c}
+                className={`gs-color-dot ${color === c ? "selected" : ""}`}
+                style={{ background: c }}
+                onClick={() => setColor(c)}
+                aria-label={`Color ${c}`}
+              />
+            ))}
+          </div>
+
+          <label className="gs-label">खिलाड़ी जोड़ें</label>
+          <div className="gs-player-input-row">
+            <input
+              className="gs-input"
+              value={playerInput}
+              onChange={(e) => setPlayerInput(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addPlayer()}
+              placeholder="खिलाड़ी का नाम"
+            />
+            <button className="gs-btn-square" onClick={addPlayer}><Plus size={20} /></button>
+          </div>
+
+          <div className="gs-player-list">
+            {players.map((p, i) => (
+              <div key={i} className="gs-player-tag">
+                <span>{p}</span>
+                <button onClick={() => removePlayer(i)}><X size={14} /></button>
+              </div>
+            ))}
+            {players.length === 0 && <div className="gs-empty">कोई खिलाड़ी नहीं जोड़ा गया</div>}
+          </div>
+
+          <div className="gs-form-actions">
+            <button className="gs-btn-secondary" onClick={() => setEditing(null)}>रद्द करें</button>
+            <button className="gs-btn-primary" onClick={save}>
+              <Check size={18} /> सेव करें
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="gs-page">
+      <button className="gs-add-team-btn" onClick={startNew}>
+        <Plus size={20} /> नई टीम बनाएं
+      </button>
+      <div className="gs-teams-list">
+        {data.teams.map((team) => (
+          <div key={team.id} className="gs-card gs-team-card">
+            <div className="gs-team-card-head">
+              <div className="gs-team-badge-lg" style={{ background: team.color }}>
+                {team.shortName.slice(0, 2)}
+              </div>
+              <div className="gs-team-card-info">
+                <div className="gs-card-title">{team.name}</div>
+                <div className="gs-card-sub">{team.players.length} खिलाड़ी · {team.shortName}</div>
+              </div>
+              <button className="gs-iconbtn" onClick={() => startEdit(team)}><Edit3 size={17} /></button>
+            </div>
+            <div className="gs-player-chips">
+              {team.players.slice(0, 6).map((p, i) => (
+                <span key={i} className="gs-player-chip">{p}</span>
+              ))}
+              {team.players.length > 6 && <span className="gs-player-chip more">+{team.players.length - 6}</span>}
+            </div>
+            <button className="gs-link-btn gs-delete-link" onClick={() => deleteTeam(team.id)}>
+              टीम हटाएं
+            </button>
+          </div>
+        ))}
+        {data.teams.length === 0 && <EmptyState text="अभी तक कोई टीम नहीं बनाई गई।" />}
+      </div>
+    </div>
+  );
+}
+
+const palette = ["#37D67A", "#FFD23F", "#FF4C4C", "#4D96FF", "#FF8C42", "#B388EB", "#00C2D1", "#F25287"];
+
+/* ============================================================
+   NEW MATCH SCREEN
+   ============================================================ */
+
+function NewMatchScreen({ data, update, setView }) {
+  const [teamAId, setTeamAId] = useState(data.teams[0]?.id || "");
+  const [teamBId, setTeamBId] = useState(data.teams[1]?.id || "");
+  const [overs, setOvers] = useState(6);
+  const [customOvers, setCustomOvers] = useState("");
+  const [tossWinner, setTossWinner] = useState("A");
+  const [decision, setDecision] = useState("bat");
+  const [step, setStep] = useState(1);
+
+  const teamA = data.teams.find((t) => t.id === teamAId);
+  const teamB = data.teams.find((t) => t.id === teamBId);
+
+  const [strikerA, setStrikerA] = useState("");
+  const [nonStrikerA, setNonStrikerA] = useState("");
+  const [openingBowler, setOpeningBowler] = useState("");
+
+  const finalOvers = customOvers ? parseInt(customOvers) || overs : overs;
+
+  const canStart = teamA && teamB && teamA.id !== teamB.id && teamA.players.length >= 2 && teamB.players.length >= 2;
+
+  const battingTeam = (() => {
+    if (!teamA || !teamB) return null;
+    const tossTeam = tossWinner === "A" ? teamA : teamB;
+    const otherTeam = tossWinner === "A" ? teamB : teamA;
+    return decision === "bat" ? tossTeam : otherTeam;
+  })();
+  const bowlingTeam = battingTeam ? (battingTeam.id === teamA.id ? teamB : teamA) : null;
+
+  const startMatch = () => {
+    if (!strikerA || !nonStrikerA || !openingBowler || strikerA === nonStrikerA) return;
+    const matchId = uid();
+    update((d) => {
+      const inn1 = newInningsState(battingTeam, bowlingTeam);
+      inn1.batsmen[strikerA] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+      inn1.batsmen[nonStrikerA] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+      inn1.bowlers[openingBowler] = { runs: 0, balls: 0, wickets: 0 };
+      inn1.currentBowler = openingBowler;
+      inn1.strikerName = strikerA;
+      inn1.nonStrikerName = nonStrikerA;
+      inn1.battingOrder = [strikerA, nonStrikerA];
+
+      const match = {
+        id: matchId,
+        status: "live",
+        date: new Date().toISOString(),
+        overs: finalOvers,
+        teamA: { ...teamA },
+        teamB: { ...teamB },
+        tossWinner: (tossWinner === "A" ? teamA : teamB).shortName,
+        decision,
+        currentInnings: 1,
+        inn1,
+        inn2: newInningsState(bowlingTeam, battingTeam),
+        history: [], // for undo, stack of snapshots
+      };
+      d.matches.unshift(match);
+      d.activeMatchId = matchId;
+      return d;
+    });
+    setView({ name: "live", matchId });
+  };
+
+  if (data.teams.length < 2) {
+    return (
+      <div className="gs-page">
+        <EmptyState text="मैच शुरू करने के लिए कम से कम 2 टीमें बनाएं।" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="gs-page">
+      {step === 1 && (
+        <div className="gs-form-card">
+          <h3 className="gs-form-title">टीमें चुनें</h3>
+
+          <label className="gs-label">टीम A</label>
+          <select className="gs-input" value={teamAId} onChange={(e) => setTeamAId(e.target.value)}>
+            {data.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+
+          <label className="gs-label">टीम B</label>
+          <select className="gs-input" value={teamBId} onChange={(e) => setTeamBId(e.target.value)}>
+            {data.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+
+          {teamAId === teamBId && <div className="gs-warning">दोनों टीमें अलग होनी चाहिए।</div>}
+
+          <label className="gs-label">ओवर्स चुनें</label>
+          <div className="gs-overs-row">
+            {[2, 5, 10, 20].map((o) => (
+              <button key={o} className={`gs-overs-chip ${overs === o && !customOvers ? "selected" : ""}`} onClick={() => { setOvers(o); setCustomOvers(""); }}>
+                {o}
+              </button>
+            ))}
+            <input
+              className="gs-overs-custom"
+              type="number"
+              min="1"
+              placeholder="Custom"
+              value={customOvers}
+              onChange={(e) => setCustomOvers(e.target.value)}
+            />
+          </div>
+
+          <label className="gs-label">टॉस किसने जीता?</label>
+          <div className="gs-toss-row">
+            <button className={`gs-toss-btn ${tossWinner === "A" ? "selected" : ""}`} onClick={() => setTossWinner("A")}>
+              {teamA?.shortName || "Team A"}
+            </button>
+            <button className={`gs-toss-btn ${tossWinner === "B" ? "selected" : ""}`} onClick={() => setTossWinner("B")}>
+              {teamB?.shortName || "Team B"}
+            </button>
+          </div>
+
+          <label className="gs-label">फैसला</label>
+          <div className="gs-toss-row">
+            <button className={`gs-toss-btn ${decision === "bat" ? "selected" : ""}`} onClick={() => setDecision("bat")}>बैटिंग</button>
+            <button className={`gs-toss-btn ${decision === "bowl" ? "selected" : ""}`} onClick={() => setDecision("bowl")}>बॉलिंग</button>
+          </div>
+
+          <button className="gs-btn-primary gs-full" disabled={!canStart} onClick={() => setStep(2)}>
+            आगे बढ़ें <ChevronRight size={18} />
+          </button>
+        </div>
+      )}
+
+      {step === 2 && battingTeam && (
+        <div className="gs-form-card">
+          <h3 className="gs-form-title">{battingTeam.shortName} — ओपनिंग बैट्समैन</h3>
+
+          <label className="gs-label">स्ट्राइकर</label>
+          <select className="gs-input" value={strikerA} onChange={(e) => setStrikerA(e.target.value)}>
+            <option value="">चुनें</option>
+            {battingTeam.players.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+
+          <label className="gs-label">नॉन-स्ट्राइकर</label>
+          <select className="gs-input" value={nonStrikerA} onChange={(e) => setNonStrikerA(e.target.value)}>
+            <option value="">चुनें</option>
+            {battingTeam.players.filter((p) => p !== strikerA).map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+
+          <label className="gs-label">{bowlingTeam.shortName} — ओपनिंग बॉलर</label>
+          <select className="gs-input" value={openingBowler} onChange={(e) => setOpeningBowler(e.target.value)}>
+            <option value="">चुनें</option>
+            {bowlingTeam.players.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+
+          <div className="gs-form-actions">
+            <button className="gs-btn-secondary" onClick={() => setStep(1)}>पीछे</button>
+            <button className="gs-btn-primary" disabled={!strikerA || !nonStrikerA || !openingBowler || strikerA === nonStrikerA} onClick={startMatch}>
+              <Play size={18} fill="currentColor" /> मैच शुरू करें
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   LIVE MATCH SCREEN
+   ============================================================ */
+
+function LiveMatchScreen({ data, update, setView, matchId }) {
+  const match = data.matches.find((m) => m.id === matchId);
+  const [showWicketModal, setShowWicketModal] = useState(false);
+  const [showNewBatsman, setShowNewBatsman] = useState(false);
+  const [showNewBowler, setShowNewBowler] = useState(false);
+  const [showEditBall, setShowEditBall] = useState(false);
+  const [showEndInnings, setShowEndInnings] = useState(false);
+  const [pendingExtra, setPendingExtra] = useState(null); // 'wide' | 'noball' | 'bye' | 'legbye'
+
+  if (!match) return <div className="gs-page"><EmptyState text="मैच नहीं मिला।" /></div>;
+
+  if (match.status === "completed") {
+    return (
+      <div className="gs-page">
+        <div className="gs-complete-banner">
+          <Trophy size={28} />
+          <div>
+            <div className="gs-complete-title">मैच पूरा हुआ!</div>
+            <div className="gs-complete-sub">{match.result}</div>
+          </div>
+        </div>
+        <button className="gs-btn-primary gs-full" onClick={() => setView({ name: "scorecard", matchId: match.id })}>
+          स्कोरकार्ड देखें
+        </button>
+      </div>
+    );
+  }
+
+  const inningsKey = match.currentInnings === 1 ? "inn1" : "inn2";
+  const inn = match[inningsKey];
+  const battingTeamObj = inn.battingTeam === match.teamA.shortName ? match.teamA : match.teamB;
+  const bowlingTeamObj = inn.bowlingTeam === match.teamA.shortName ? match.teamA : match.teamB;
+
+  const totalLegalBalls = inn.balls.filter((b) => !b.extra || (b.extra !== "wide" && b.extra !== "noball")).length;
+  const oversDisplay = ballsToOvers(totalLegalBalls);
+  const maxBalls = match.overs * 6;
+  const ballsRemaining = maxBalls - totalLegalBalls;
+  const target = match.currentInnings === 2 ? match.inn1.totalRuns + 1 : null;
+  const runsNeeded = target ? target - inn.totalRuns : null;
+
+  const striker = inn.strikerName;
+  const nonStriker = inn.nonStrikerName;
+  const strikerStats = inn.batsmen[striker] || { runs: 0, balls: 0, fours: 0, sixes: 0 };
+  const nonStrikerStats = inn.batsmen[nonStriker] || { runs: 0, balls: 0, fours: 0, sixes: 0 };
+  const bowlerStats = inn.bowlers[inn.currentBowler] || { runs: 0, balls: 0, wickets: 0 };
+
+  const availableBatsmen = battingTeamObj.players.filter(
+    (p) => !inn.batsmen[p] || (!inn.batsmen[p].out && p !== striker && p !== nonStriker)
+  ).filter(p => p !== striker && p !== nonStriker);
+
+  const allOut = inn.totalWickets >= Math.min(10, battingTeamObj.players.length) - 1;
+  const oversComplete = totalLegalBalls >= maxBalls;
+  const targetReached = target && inn.totalRuns >= target;
+  const inningsShouldEnd = allOut || oversComplete || targetReached;
+
+  // snapshot for undo
+  const pushHistory = (d) => {
+    const m = d.matches.find((mm) => mm.id === matchId);
+    const snap = JSON.stringify(m[inningsKey]);
+    m.history = m.history || [];
+    m.history.push({ innings: inningsKey, snapshot: snap });
+    if (m.history.length > 30) m.history.shift();
+  };
+
+  const recordBall = (runs, opts = {}) => {
+    update((d) => {
+      const m = d.matches.find((mm) => mm.id === matchId);
+      const ik = m.currentInnings === 1 ? "inn1" : "inn2";
+      const cur = m[ik];
+      pushHistory(d);
+
+      const { extra, wicket, byes } = opts;
+      const ballEntry = {
+        over: cur.completedOvers + 1,
+        ball: cur.legalBallsThisOver + 1,
+        runs,
+        batsman: cur.strikerName,
+        bowler: cur.currentBowler,
+      };
+      if (extra) ballEntry.extra = extra;
+      if (wicket) ballEntry.wicket = true;
+
+      const isLegal = !extra || (extra !== "wide" && extra !== "noball");
+
+      if (!cur.bowlers[cur.currentBowler]) cur.bowlers[cur.currentBowler] = { runs: 0, balls: 0, wickets: 0 };
+      const bowlerRec = cur.bowlers[cur.currentBowler];
+
+      if (extra === "wide" || extra === "noball") {
+        cur.totalRuns += 1 + runs; // extra ball + any additional runs (e.g. noball + runs)
+        bowlerRec.runs += 1 + runs;
+        ballEntry.runs = 1 + runs;
+      } else if (extra === "bye" || extra === "legbye") {
+        cur.totalRuns += runs;
+        bowlerRec.runs += runs;
+        if (!cur.batsmen[cur.strikerName]) cur.batsmen[cur.strikerName] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+        cur.batsmen[cur.strikerName].balls += 1;
+      } else {
+        cur.totalRuns += runs;
+        bowlerRec.runs += runs;
+        if (!cur.batsmen[cur.strikerName]) cur.batsmen[cur.strikerName] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+        const bs = cur.batsmen[cur.strikerName];
+        bs.runs += runs;
+        bs.balls += 1;
+        if (runs === 4) bs.fours += 1;
+        if (runs === 6) bs.sixes += 1;
+      }
+
+      cur.balls.push(ballEntry);
+
+      if (isLegal) {
+        cur.legalBallsThisOver += 1;
+        bowlerRec.balls += 1;
+        if (cur.legalBallsThisOver === 6) {
+          cur.completedOvers += 1;
+          cur.legalBallsThisOver = 0;
+          // swap strike at end of over
+          const tmp = cur.strikerName;
+          cur.strikerName = cur.nonStrikerName;
+          cur.nonStrikerName = tmp;
+          cur.currentBowler = null; // prompt new bowler
+        }
+      }
+
+      // odd runs -> swap strike (only for bat runs and byes/legbyes, not on wicket)
+      if (!wicket && (extra === "bye" || extra === "legbye" || !extra)) {
+        if (runs % 2 === 1) {
+          const tmp = cur.strikerName;
+          cur.strikerName = cur.nonStrikerName;
+          cur.nonStrikerName = tmp;
+        }
+      }
+
+      return d;
+    });
+  };
+
+  const recordWicket = (howOut) => {
+    update((d) => {
+      const m = d.matches.find((mm) => mm.id === matchId);
+      const ik = m.currentInnings === 1 ? "inn1" : "inn2";
+      const cur = m[ik];
+      pushHistory(d);
+
+      if (!cur.batsmen[cur.strikerName]) cur.batsmen[cur.strikerName] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+      cur.batsmen[cur.strikerName].out = true;
+      cur.batsmen[cur.strikerName].howOut = howOut.replace("{bowler}", cur.currentBowler);
+      cur.batsmen[cur.strikerName].balls += 1;
+
+      if (!cur.bowlers[cur.currentBowler]) cur.bowlers[cur.currentBowler] = { runs: 0, balls: 0, wickets: 0 };
+      if (howOut.includes("{bowler}")) cur.bowlers[cur.currentBowler].wickets += 1;
+      cur.bowlers[cur.currentBowler].balls += 1;
+
+      cur.totalWickets += 1;
+      cur.legalBallsThisOver += 1;
+
+      cur.balls.push({
+        over: cur.completedOvers + 1,
+        ball: cur.legalBallsThisOver,
+        runs: 0,
+        wicket: true,
+        howOut: cur.batsmen[cur.strikerName].howOut,
+        batsman: cur.strikerName,
+        bowler: cur.currentBowler,
+      });
+
+      if (cur.legalBallsThisOver === 6) {
+        cur.completedOvers += 1;
+        cur.legalBallsThisOver = 0;
+        const tmp = cur.strikerName;
+        cur.strikerName = cur.nonStrikerName;
+        cur.nonStrikerName = tmp;
+        cur.currentBowler = null;
+      }
+      cur.strikerName = null; // need new batsman
+      return d;
+    });
+    setShowWicketModal(false);
+    setShowNewBatsman(true);
+  };
+
+  const selectNewBatsman = (name) => {
+    update((d) => {
+      const m = d.matches.find((mm) => mm.id === matchId);
+      const ik = m.currentInnings === 1 ? "inn1" : "inn2";
+      const cur = m[ik];
+      cur.strikerName = name;
+      if (!cur.batsmen[name]) cur.batsmen[name] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, howOut: "" };
+      cur.battingOrder = cur.battingOrder || [];
+      if (!cur.battingOrder.includes(name)) cur.battingOrder.push(name);
+      return d;
+    });
+    setShowNewBatsman(false);
+  };
+
+  const selectNewBowler = (name) => {
+    update((d) => {
+      const m = d.matches.find((mm) => mm.id === matchId);
+      const ik = m.currentInnings === 1 ? "inn1" : "inn2";
+      const cur = m[ik];
+      cur.currentBowler = name;
+      if (!cur.bowlers[name]) cur.bowlers[name] = { runs: 0, balls: 0, wickets: 0 };
+      return d;
+    });
+    setShowNewBowler(false);
+  };
+
+  const undoLastBall = () => {
+    update((d) => {
+      const m = d.matches.find((mm) => mm.id === matchId);
+      if (!m.history || m.history.length === 0) return d;
+      const last = m.history.pop();
+      m[last.innings] = JSON.parse(last.snapshot);
+      return d;
+    });
+  };
+
+  const startSecondInnings = () => {
+    update((d) => {
+      const m = d.matches.find((mm) => mm.id === matchId);
+      m.currentInnings = 2;
+      return d;
+    });
+    setShowEndInnings(false);
+    setShowNewBatsman(true);
+  };
+
+  const finishMatch = () => {
+    update((d) => {
+      const m = d.matches.find((mm) => mm.id === matchId);
+      const inn1 = m.inn1, inn2 = m.inn2;
+      let winner, result;
+      if (inn2.totalRuns > inn1.totalRuns) {
+        winner = m.teamB.shortName === inn2.battingTeam ? m.teamB.shortName : m.teamA.shortName;
+        winner = inn2.battingTeam;
+        const wktsLeft = Math.min(10, (inn2.battingTeam === m.teamA.shortName ? m.teamA.players.length : m.teamB.players.length)) - 1 - inn2.totalWickets;
+        result = `${winner} won by ${wktsLeft} wicket${wktsLeft === 1 ? "" : "s"}`;
+      } else if (inn1.totalRuns > inn2.totalRuns) {
+        winner = inn1.battingTeam;
+        result = `${winner} won by ${inn1.totalRuns - inn2.totalRuns} run${inn1.totalRuns - inn2.totalRuns === 1 ? "" : "s"}`;
+      } else {
+        winner = "Tied";
+        result = "Match Tied";
+      }
+      m.winner = winner;
+      m.result = result;
+      m.status = "completed";
+
+      // top performer
+      const allBatters = [
+        ...Object.entries(inn1.batsmen).map(([name, s]) => ({ name, team: inn1.battingTeam, ...s })),
+        ...Object.entries(inn2.batsmen).map(([name, s]) => ({ name, team: inn2.battingTeam, ...s })),
+      ];
+      const top = allBatters.sort((a, b) => b.runs - a.runs)[0];
+      if (top) m.topPerformer = { name: top.name, team: top.team, runs: top.runs, balls: top.balls };
+
+      d.activeMatchId = null;
+      return d;
+    });
+    setView({ name: "scorecard", matchId });
+  };
+
+  // Auto-trigger modals
+  useEffect(() => {
+    if (!inn.currentBowler && !inningsShouldEnd && !showNewBowler) {
+      setShowNewBowler(true);
+    }
+  }, [inn.currentBowler, inningsShouldEnd]);
+
+  useEffect(() => {
+    if (inningsShouldEnd && match.currentInnings === 1 && !showEndInnings) {
+      setShowEndInnings(true);
+    }
+  }, [inningsShouldEnd, match.currentInnings]);
+
+  const handleQuickRun = (runs) => {
+    if (pendingExtra) {
+      recordBall(runs, { extra: pendingExtra });
+      setPendingExtra(null);
+    } else {
+      recordBall(runs);
+    }
+  };
+
+  const handleExtraTap = (type) => {
+    if (type === "wide" || type === "noball") {
+      recordBall(0, { extra: type });
+    } else {
+      setPendingExtra(type);
+    }
+  };
+
+  const currentOverBalls = inn.balls.filter((b) => b.over === inn.completedOvers + 1);
+
+  return (
+    <div className="gs-page gs-live-page">
+      {/* Match status bar */}
+      <div className="gs-match-bar">
+        <div className="gs-match-bar-row">
+          <span className="gs-team-tag" style={{ background: battingTeamObj.color }}>{battingTeamObj.shortName}</span>
+          <span className="gs-vs">vs</span>
+          <span className="gs-team-tag outline">{bowlingTeamObj.shortName}</span>
+          {match.currentInnings === 2 && <span className="gs-inning-tag">2nd Innings</span>}
+        </div>
+        {target && (
+          <div className="gs-target-line">
+            जीत के लिए {runsNeeded > 0 ? runsNeeded : 0} रन, {ballsRemaining} गेंदों में
+          </div>
+        )}
+      </div>
+
+      {/* Scoreboard */}
+      <div className="gs-scoreboard">
+        <div className="gs-score-main">
+          <span className="gs-score-runs">{inn.totalRuns}</span>
+          <span className="gs-score-sep">/</span>
+          <span className="gs-score-wkts">{inn.totalWickets}</span>
+        </div>
+        <div className="gs-score-meta">
+          <div className="gs-score-meta-item">
+            <span className="gs-meta-label">ओवर्स</span>
+            <span className="gs-meta-val">{oversDisplay}/{match.overs}</span>
+          </div>
+          <div className="gs-score-meta-item">
+            <span className="gs-meta-label">रन रेट</span>
+            <span className="gs-meta-val">{runRate(inn.totalRuns, totalLegalBalls)}</span>
+          </div>
+          {target && (
+            <div className="gs-score-meta-item">
+              <span className="gs-meta-label">रिक्वायर्ड RR</span>
+              <span className="gs-meta-val">{ballsRemaining > 0 ? runRate(runsNeeded, ballsRemaining) : "-"}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* This over */}
+      <div className="gs-this-over">
+        <span className="gs-this-over-label">यह ओवर:</span>
+        <div className="gs-balls-row">
+          {currentOverBalls.map((b, i) => (
+            <span key={i} className={`gs-ball-pill ${b.wicket ? "wicket" : ""} ${b.extra ? "extra" : ""} ${b.runs >= 4 && !b.extra && !b.wicket ? "boundary" : ""}`}>
+              {b.wicket ? "W" : b.extra ? `${b.extra === "wide" ? "Wd" : b.extra === "noball" ? "Nb" : b.extra === "bye" ? "B" : "Lb"}${b.runs > 1 ? b.runs - (b.extra==='wide'||b.extra==='noball'?1:0) : ""}` : b.runs}
+            </span>
+          ))}
+          {currentOverBalls.length === 0 && <span className="gs-this-over-empty">अभी कोई गेंद नहीं</span>}
+        </div>
+      </div>
+
+      {/* Batsmen + bowler */}
+      <div className="gs-players-grid">
+        <div className="gs-player-box striker">
+          <div className="gs-player-box-head">
+            <Target size={13} />
+            <span>{striker || "—"}</span>
+          </div>
+          <div className="gs-player-box-stats">{strikerStats.runs} ({strikerStats.balls})</div>
+          <div className="gs-player-box-sub">4s: {strikerStats.fours} · 6s: {strikerStats.sixes} · SR: {strikerStats.balls ? ((strikerStats.runs / strikerStats.balls) * 100).toFixed(1) : "0.0"}</div>
+        </div>
+        <div className="gs-player-box">
+          <div className="gs-player-box-head"><span>{nonStriker || "—"}</span></div>
+          <div className="gs-player-box-stats">{nonStrikerStats.runs} ({nonStrikerStats.balls})</div>
+          <div className="gs-player-box-sub">4s: {nonStrikerStats.fours} · 6s: {nonStrikerStats.sixes}</div>
+        </div>
+        <div className="gs-player-box bowler-box">
+          <div className="gs-player-box-head"><span>{inn.currentBowler || "—"}</span></div>
+          <div className="gs-player-box-stats">{bowlerStats.wickets}/{bowlerStats.runs}</div>
+          <div className="gs-player-box-sub">{ballsToOvers(bowlerStats.balls)} ओवर · ER: {runRate(bowlerStats.runs, bowlerStats.balls)}</div>
+        </div>
+      </div>
+
+      {/* Scoring buttons */}
+      {!inningsShouldEnd && inn.currentBowler && (
+        <div className="gs-scoring-panel">
+          {pendingExtra && (
+            <div className="gs-pending-extra">
+              <span>{extraLabels[pendingExtra]} — रन चुनें (या 0)</span>
+              <button onClick={() => setPendingExtra(null)}><X size={14} /></button>
+            </div>
+          )}
+          <div className="gs-run-buttons">
+            {[0, 1, 2, 3].map((r) => (
+              <button key={r} className="gs-run-btn" onClick={() => handleQuickRun(r)}>{r}</button>
+            ))}
+            <button className="gs-run-btn boundary" onClick={() => handleQuickRun(4)}>4</button>
+            <button className="gs-run-btn six" onClick={() => handleQuickRun(6)}>6</button>
+          </div>
+          <div className="gs-action-buttons">
+            <button className="gs-action-btn wicket" onClick={() => setShowWicketModal(true)}>
+              <Target size={16} /> WICKET
+            </button>
+            <button className={`gs-action-btn extra ${pendingExtra === "wide" ? "active" : ""}`} onClick={() => handleExtraTap("wide")}>Wide</button>
+            <button className={`gs-action-btn extra ${pendingExtra === "noball" ? "active" : ""}`} onClick={() => handleExtraTap("noball")}>No Ball</button>
+            <button className={`gs-action-btn extra ${pendingExtra === "bye" ? "active" : ""}`} onClick={() => handleExtraTap("bye")}>Bye</button>
+            <button className={`gs-action-btn extra ${pendingExtra === "legbye" ? "active" : ""}`} onClick={() => handleExtraTap("legbye")}>Leg Bye</button>
+            <button className="gs-action-btn undo" onClick={undoLastBall} disabled={!match.history || match.history.length === 0}>
+              <Undo2 size={16} /> Undo
+            </button>
+          </div>
+        </div>
+      )}
+
+      {inningsShouldEnd && match.currentInnings === 1 && (
+        <div className="gs-innings-end-card">
+          <h3>पहली इनिंग्स समाप्त!</h3>
+          <p>{inn.battingTeam}: {inn.totalRuns}/{inn.totalWickets} ({oversDisplay} ov)</p>
+          <button className="gs-btn-primary gs-full" onClick={startSecondInnings}>
+            दूसरी इनिंग्स शुरू करें <ChevronRight size={18} />
+          </button>
+        </div>
+      )}
+
+      {inningsShouldEnd && match.currentInnings === 2 && (
+        <div className="gs-innings-end-card">
+          <h3>मैच समाप्त!</h3>
+          <button className="gs-btn-primary gs-full" onClick={finishMatch}>
+            फाइनल स्कोरकार्ड देखें <Trophy size={18} />
+          </button>
+        </div>
+      )}
+
+      {/* New batsman modal */}
+      {showNewBatsman && (
+        <Modal title="नया बैट्समैन चुनें" onClose={() => {}}>
+          <div className="gs-modal-list">
+            {availableBatsmen.length === 0 && <div className="gs-empty">कोई खिलाड़ी उपलब्ध नहीं</div>}
+            {availableBatsmen.map((p) => (
+              <button key={p} className="gs-modal-list-item" onClick={() => selectNewBatsman(p)}>{p}</button>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* New bowler modal */}
+      {showNewBowler && !inningsShouldEnd && inn.strikerName && (
+        <Modal title="नया बॉलर चुनें" onClose={() => {}}>
+          <div className="gs-modal-list">
+            {bowlingTeamObj.players.filter(p => p !== inn.currentBowler).map((p) => (
+              <button key={p} className="gs-modal-list-item" onClick={() => selectNewBowler(p)}>{p}</button>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* Wicket modal */}
+      {showWicketModal && (
+        <Modal title="आउट कैसे हुआ?" onClose={() => setShowWicketModal(false)}>
+          <div className="gs-modal-list">
+            <button className="gs-modal-list-item" onClick={() => recordWicket("b {bowler}")}>Bowled — b {inn.currentBowler}</button>
+            <button className="gs-modal-list-item" onClick={() => recordWicket("c & b {bowler}")}>Caught & Bowled</button>
+            <button className="gs-modal-list-item" onClick={() => recordWicket("c fielder b {bowler}")}>Caught</button>
+            <button className="gs-modal-list-item" onClick={() => recordWicket("lbw b {bowler}")}>LBW</button>
+            <button className="gs-modal-list-item" onClick={() => recordWicket("run out")}>Run Out</button>
+            <button className="gs-modal-list-item" onClick={() => recordWicket("st {bowler}")}>Stumped</button>
+            <button className="gs-modal-list-item" onClick={() => recordWicket("hit wicket b {bowler}")}>Hit Wicket</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+const extraLabels = { wide: "Wide", noball: "No Ball", bye: "Bye", legbye: "Leg Bye" };
+
+function Modal({ title, onClose, children }) {
+  return (
+    <div className="gs-modal-overlay">
+      <div className="gs-modal">
+        <div className="gs-modal-head">
+          <h4>{title}</h4>
+          {onClose && <button className="gs-iconbtn" onClick={onClose}><X size={18} /></button>}
+        </div>
+        <div className="gs-modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   HISTORY SCREEN
+   ============================================================ */
+
+function HistoryScreen({ data, setView }) {
+  const [search, setSearch] = useState("");
+  const completed = data.matches.filter((m) => m.status === "completed");
+
+  const filtered = completed.filter((m) => {
+    const q = search.toLowerCase();
+    return (
+      m.teamA.name.toLowerCase().includes(q) ||
+      m.teamB.name.toLowerCase().includes(q) ||
+      m.teamA.shortName.toLowerCase().includes(q) ||
+      m.teamB.shortName.toLowerCase().includes(q) ||
+      (m.result || "").toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="gs-page">
+      <div className="gs-search-box">
+        <Search size={18} />
+        <input
+          placeholder="टीम या रिजल्ट सर्च करें..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+      {filtered.length === 0 ? (
+        <EmptyState text="कोई मैच नहीं मिला।" />
+      ) : (
+        <div className="gs-section-body">
+          {filtered.map((m) => (
+            <RecentMatchCard key={m.id} match={m} onClick={() => setView({ name: "scorecard", matchId: m.id })} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   SCORECARD SCREEN
+   ============================================================ */
+
+function ScorecardScreen({ data, setView, matchId }) {
+  const match = data.matches.find((m) => m.id === matchId);
+  const [innTab, setInnTab] = useState(1);
+
+  if (!match) return <div className="gs-page"><EmptyState text="मैच नहीं मिला।" /></div>;
+
+  const inn = innTab === 1 ? match.inn1 : match.inn2;
+  const otherTeamShort = inn.bowlingTeam;
+
+  const shareImage = () => {
+    const text = buildShareText(match);
+    if (navigator.share) {
+      navigator.share({ title: "GullyScore Scorecard", text }).catch(() => {});
+    } else {
+      navigator.clipboard?.writeText(text);
+      alert("स्कोरकार्ड टेक्स्ट क्लिपबोर्ड में कॉपी हो गया!");
+    }
+  };
+
+  const exportSummary = () => {
+    const text = buildShareText(match);
+    const blob = new Blob([text], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gullyscore-${match.teamA.shortName}-vs-${match.teamB.shortName}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="gs-page">
+      <div className="gs-scorecard-header">
+        <div className="gs-sc-teams">{match.teamA.shortName} vs {match.teamB.shortName}</div>
+        <div className="gs-sc-result">{match.result || "Live"}</div>
+        <div className="gs-sc-meta">{formatDate(match.date)} · {match.overs} overs · Toss: {match.tossWinner}</div>
+      </div>
+
+      <div className="gs-sc-tabs">
+        <button className={`gs-sc-tab ${innTab === 1 ? "active" : ""}`} onClick={() => setInnTab(1)}>
+          {match.inn1.battingTeam} इनिंग्स
+        </button>
+        <button className={`gs-sc-tab ${innTab === 2 ? "active" : ""}`} onClick={() => setInnTab(2)}>
+          {match.inn2.battingTeam} इनिंग्स
+        </button>
+      </div>
+
+      <div className="gs-sc-total">
+        {inn.totalRuns}/{inn.totalWickets} <span className="gs-sc-overs">({ballsToOvers(inn.balls.filter(b=>!(b.extra==='wide'||b.extra==='noball')).length)} ov)</span>
+        <span className="gs-sc-rr">RR: {runRate(inn.totalRuns, inn.balls.filter(b=>!(b.extra==='wide'||b.extra==='noball')).length)}</span>
+      </div>
+
+      <div className="gs-sc-table-wrap">
+        <div className="gs-sc-table-title">बैटिंग</div>
+        <table className="gs-sc-table">
+          <thead>
+            <tr><th>बैट्समैन</th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th></tr>
+          </thead>
+          <tbody>
+            {Object.entries(inn.batsmen).map(([name, s]) => (
+              <tr key={name}>
+                <td>
+                  <div className="gs-sc-bat-name">{name}{!s.out && name === inn.strikerName ? " *" : ""}</div>
+                  <div className="gs-sc-howout">{s.out ? s.howOut : (match.status === "live" ? "batting" : "not out")}</div>
+                </td>
+                <td className="gs-num strong">{s.runs}</td>
+                <td className="gs-num">{s.balls}</td>
+                <td className="gs-num">{s.fours}</td>
+                <td className="gs-num">{s.sixes}</td>
+                <td className="gs-num">{s.balls ? ((s.runs / s.balls) * 100).toFixed(1) : "0.0"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="gs-sc-table-wrap">
+        <div className="gs-sc-table-title">बॉलिंग ({otherTeamShort})</div>
+        <table className="gs-sc-table">
+          <thead>
+            <tr><th>बॉलर</th><th>O</th><th>R</th><th>W</th><th>ER</th></tr>
+          </thead>
+          <tbody>
+            {Object.entries(inn.bowlers).map(([name, s]) => (
+              <tr key={name}>
+                <td>{name}</td>
+                <td className="gs-num">{ballsToOvers(s.balls)}</td>
+                <td className="gs-num">{s.runs}</td>
+                <td className="gs-num strong">{s.wickets}</td>
+                <td className="gs-num">{runRate(s.runs, s.balls)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {match.topPerformer && (
+        <div className="gs-card gs-top-performer-card">
+          <Award size={20} />
+          <div>
+            <div className="gs-card-title">मैच के स्टार</div>
+            <div className="gs-card-sub">{match.topPerformer.name} ({match.topPerformer.team}) — {match.topPerformer.runs} runs ({match.topPerformer.balls} balls)</div>
+          </div>
+        </div>
+      )}
+
+      <div className="gs-sc-actions">
+        <button className="gs-btn-secondary" onClick={shareImage}><Share2 size={16} /> शेयर करें</button>
+        <button className="gs-btn-secondary" onClick={exportSummary}><Download size={16} /> एक्सपोर्ट</button>
+      </div>
+
+      {match.status === "live" && (
+        <button className="gs-btn-primary gs-full" onClick={() => setView({ name: "live", matchId: match.id })}>
+          स्कोरिंग जारी रखें <Play size={16} fill="currentColor" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function buildShareText(match) {
+  const lines = [];
+  lines.push(`🏏 GullyScore`);
+  lines.push(`${match.teamA.name} vs ${match.teamB.name}`);
+  lines.push("");
+  [match.inn1, match.inn2].forEach((inn) => {
+    const legalBalls = inn.balls.filter(b=>!(b.extra==='wide'||b.extra==='noball')).length;
+    lines.push(`${inn.battingTeam}: ${inn.totalRuns}/${inn.totalWickets} (${ballsToOvers(legalBalls)} ov)`);
+  });
+  lines.push("");
+  lines.push(match.result || "Match in progress");
+  if (match.topPerformer) {
+    lines.push(`⭐ ${match.topPerformer.name}: ${match.topPerformer.runs} (${match.topPerformer.balls})`);
+  }
+  return lines.join("\n");
+}
+
+/* ============================================================
+   TOURNAMENTS
+   ============================================================ */
+
+function TournamentsScreen({ data, update, setView }) {
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [selectedTeams, setSelectedTeams] = useState([]);
+
+  const toggleTeam = (id) => {
+    setSelectedTeams((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  };
+
+  const create = () => {
+    if (!name.trim() || selectedTeams.length < 2) return;
+    update((d) => {
+      d.tournaments.unshift({
+        id: uid(),
+        name: name.trim(),
+        teamIds: [...selectedTeams],
+        matches: [],
+        createdAt: new Date().toISOString(),
+      });
+      return d;
+    });
+    setCreating(false);
+    setName("");
+    setSelectedTeams([]);
+  };
+
+  if (creating) {
+    return (
+      <div className="gs-page">
+        <div className="gs-form-card">
+          <h3 className="gs-form-title">नया टूर्नामेंट बनाएं</h3>
+          <label className="gs-label">टूर्नामेंट का नाम</label>
+          <input className="gs-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="जैसे: Colony Premier League" />
+
+          <label className="gs-label">टीमें चुनें</label>
+          <div className="gs-team-select-list">
+            {data.teams.map((t) => (
+              <button key={t.id} className={`gs-team-select-item ${selectedTeams.includes(t.id) ? "selected" : ""}`} onClick={() => toggleTeam(t.id)}>
+                <div className="gs-team-badge-sm" style={{ background: t.color }}>{t.shortName.slice(0,2)}</div>
+                <span>{t.name}</span>
+                {selectedTeams.includes(t.id) && <Check size={16} className="gs-check-icon" />}
+              </button>
+            ))}
+          </div>
+
+          <div className="gs-form-actions">
+            <button className="gs-btn-secondary" onClick={() => setCreating(false)}>रद्द करें</button>
+            <button className="gs-btn-primary" disabled={!name.trim() || selectedTeams.length < 2} onClick={create}>
+              <Check size={18} /> बनाएं
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="gs-page">
+      <button className="gs-add-team-btn" onClick={() => setCreating(true)}>
+        <Plus size={20} /> नया टूर्नामेंट बनाएं
+      </button>
+      <div className="gs-teams-list">
+        {data.tournaments.map((t) => (
+          <div key={t.id} className="gs-card gs-tour-card" onClick={() => setView({ name: "tournament", tourId: t.id })}>
+            <div className="gs-tour-icon"><Trophy size={20} /></div>
+            <div>
+              <div className="gs-card-title">{t.name}</div>
+              <div className="gs-card-sub">{t.teamIds.length} टीमें · {t.matches.length} मैच</div>
+            </div>
+            <ChevronRight size={18} className="gs-chevron" />
+          </div>
+        ))}
+        {data.tournaments.length === 0 && <EmptyState text="अभी तक कोई टूर्नामेंट नहीं बनाया गया।" />}
+      </div>
+    </div>
+  );
+}
+
+function TournamentDetailScreen({ data, update, setView, tourId }) {
+  const tour = data.tournaments.find((t) => t.id === tourId);
+  const [scheduling, setScheduling] = useState(false);
+  const [teamA, setTeamA] = useState("");
+  const [teamB, setTeamB] = useState("");
+  const [scheduleDate, setScheduleDate] = useState("");
+
+  if (!tour) return <div className="gs-page"><EmptyState text="टूर्नामेंट नहीं मिला।" /></div>;
+
+  const tourTeams = data.teams.filter((t) => tour.teamIds.includes(t.id));
+
+  // points table calc from completed matches in data.matches that involve tour teams
+  const stats = useMemo(() => {
+    const table = {};
+    tourTeams.forEach((t) => {
+      table[t.shortName] = { team: t, played: 0, won: 0, lost: 0, tied: 0, points: 0, runsFor: 0, ballsFor: 0, runsAgainst: 0, ballsAgainst: 0 };
+    });
+    data.matches.filter((m) => m.status === "completed").forEach((m) => {
+      const aIn = tour.teamIds.includes(m.teamA.id);
+      const bIn = tour.teamIds.includes(m.teamB.id);
+      if (!aIn || !bIn) return;
+      [m.teamA.shortName, m.teamB.shortName].forEach((sn) => {
+        if (!table[sn]) return;
+        table[sn].played += 1;
+      });
+      const inn1 = m.inn1, inn2 = m.inn2;
+      const ballsLimit = m.overs * 6;
+      [{ name: inn1.battingTeam, runs: inn1.totalRuns, balls: Math.min(inn1.balls.filter(b=>!(b.extra==='wide'||b.extra==='noball')).length, ballsLimit), wkts: inn1.totalWickets },
+       { name: inn2.battingTeam, runs: inn2.totalRuns, balls: Math.min(inn2.balls.filter(b=>!(b.extra==='wide'||b.extra==='noball')).length, ballsLimit), wkts: inn2.totalWickets }]
+        .forEach((side, idx) => {
+          const opp = idx === 0 ? inn2 : inn1;
+          const oppBalls = Math.min(opp.balls.filter(b=>!(b.extra==='wide'||b.extra==='noball')).length, ballsLimit);
+          if (!table[side.name]) return;
+          table[side.name].runsFor += side.runs;
+          table[side.name].ballsFor += side.wkts >= 10 ? ballsLimit : side.balls;
+          table[side.name].runsAgainst += opp.totalRuns;
+          table[side.name].ballsAgainst += opp.totalWickets >= 10 ? ballsLimit : oppBalls;
+        });
+
+      if (m.winner === "Tied") {
+        [m.teamA.shortName, m.teamB.shortName].forEach((sn) => { if (table[sn]) { table[sn].tied += 1; table[sn].points += 1; } });
+      } else {
+        if (table[m.winner]) { table[m.winner].won += 1; table[m.winner].points += 2; }
+        const loser = m.winner === m.teamA.shortName ? m.teamB.shortName : m.teamA.shortName;
+        if (table[loser]) table[loser].lost += 1;
+      }
+    });
+
+    return Object.values(table).map((row) => {
+      const forRate = row.ballsFor > 0 ? (row.runsFor / row.ballsFor) * 6 : 0;
+      const againstRate = row.ballsAgainst > 0 ? (row.runsAgainst / row.ballsAgainst) * 6 : 0;
+      return { ...row, nrr: (forRate - againstRate) };
+    }).sort((a, b) => b.points - a.points || b.nrr - a.nrr);
+  }, [data.matches, tour]);
+
+  const scheduledMatches = tour.matches || [];
+
+  const addSchedule = () => {
+    if (!teamA || !teamB || teamA === teamB) return;
+    update((d) => {
+      const t = d.tournaments.find((tt) => tt.id === tourId);
+      t.matches.push({ id: uid(), teamAId: teamA, teamBId: teamB, date: scheduleDate || null, played: false });
+      return d;
+    });
+    setScheduling(false);
+    setTeamA(""); setTeamB(""); setScheduleDate("");
+  };
+
+  return (
+    <div className="gs-page">
+      <div className="gs-tour-header">
+        <Trophy size={24} />
+        <h3>{tour.name}</h3>
+      </div>
+
+      <Section title="पॉइंट्स टेबल" icon={<TrendingUp size={16} />}>
+        <div className="gs-points-table-wrap">
+          <table className="gs-sc-table gs-points-table">
+            <thead>
+              <tr><th>टीम</th><th>P</th><th>W</th><th>L</th><th>T</th><th>Pts</th><th>NRR</th></tr>
+            </thead>
+            <tbody>
+              {stats.map((row) => (
+                <tr key={row.team.id}>
+                  <td>
+                    <div className="gs-pt-team">
+                      <span className="gs-team-badge-xs" style={{ background: row.team.color }}>{row.team.shortName.slice(0,2)}</span>
+                      {row.team.shortName}
+                    </div>
+                  </td>
+                  <td className="gs-num">{row.played}</td>
+                  <td className="gs-num">{row.won}</td>
+                  <td className="gs-num">{row.lost}</td>
+                  <td className="gs-num">{row.tied}</td>
+                  <td className="gs-num strong">{row.points}</td>
+                  <td className="gs-num">{row.nrr >= 0 ? "+" : ""}{row.nrr.toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Section>
+
+      <Section title="शेड्यूल" icon={<Calendar size={16} />} action={() => setScheduling(true)}>
+        {scheduledMatches.length === 0 ? (
+          <EmptyState text="अभी तक कोई मैच शेड्यूल नहीं हुआ।" />
+        ) : (
+          scheduledMatches.map((sm) => {
+            const ta = data.teams.find((t) => t.id === sm.teamAId);
+            const tb = data.teams.find((t) => t.id === sm.teamBId);
+            return (
+              <div key={sm.id} className="gs-card gs-schedule-card">
+                <div className="gs-schedule-teams">{ta?.shortName} vs {tb?.shortName}</div>
+                <div className="gs-schedule-date">{sm.date ? formatDate(sm.date) : "तारीख तय नहीं"}</div>
+              </div>
+            );
+          })
+        )}
+      </Section>
+
+      <Section title="टीमें" icon={<Users size={16} />}>
+        <div className="gs-team-strip">
+          {tourTeams.map((t) => (
+            <div key={t.id} className="gs-team-chip" style={{ "--team-color": t.color }}>
+              <div className="gs-team-chip-badge">{t.shortName.slice(0, 2)}</div>
+              <div className="gs-team-chip-name">{t.shortName}</div>
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      {scheduling && (
+        <Modal title="मैच शेड्यूल करें" onClose={() => setScheduling(false)}>
+          <label className="gs-label">टीम A</label>
+          <select className="gs-input" value={teamA} onChange={(e) => setTeamA(e.target.value)}>
+            <option value="">चुनें</option>
+            {tourTeams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          <label className="gs-label">टीम B</label>
+          <select className="gs-input" value={teamB} onChange={(e) => setTeamB(e.target.value)}>
+            <option value="">चुनें</option>
+            {tourTeams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          <label className="gs-label">तारीख (वैकल्पिक)</label>
+          <input className="gs-input" type="date" value={scheduleDate} onChange={(e) => setScheduleDate(e.target.value)} />
+          <div className="gs-form-actions">
+            <button className="gs-btn-secondary" onClick={() => setScheduling(false)}>रद्द करें</button>
+            <button className="gs-btn-primary" disabled={!teamA || !teamB || teamA === teamB} onClick={addSchedule}>
+              <Check size={18} /> शेड्यूल करें
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   STYLES
+   ============================================================ */
+
+const CSS = `
+:root {
+  --gs-radius: 16px;
+  --gs-radius-lg: 22px;
+}
+
+.gs-root.dark {
+  --bg: #0B0F0E;
+  --bg-elev: #141A18;
+  --bg-elev-2: #1C2522;
+  --card: #161E1B;
+  --border: #263530;
+  --text: #F3F7F4;
+  --text-dim: #9AAFA6;
+  --text-faint: #6B8079;
+  --accent: #37D67A;
+  --accent-2: #FFD23F;
+  --danger: #FF5C5C;
+  --info: #4D96FF;
+  --shadow: 0 8px 24px rgba(0,0,0,0.4);
+}
+.gs-root.light {
+  --bg: #F4F8F6;
+  --bg-elev: #FFFFFF;
+  --bg-elev-2: #EAF2EE;
+  --card: #FFFFFF;
+  --border: #E1EBE6;
+  --text: #14201C;
+  --text-dim: #5A716A;
+  --text-faint: #8FA39C;
+  --accent: #1FAE63;
+  --accent-2: #E8A800;
+  --danger: #E0453F;
+  --info: #3478D8;
+  --shadow: 0 6px 18px rgba(20,40,30,0.08);
+}
+
+* { box-sizing: border-box; }
+
+.gs-root {
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.gs-app {
+  max-width: 480px;
+  margin: 0 auto;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--bg);
+}
+
+/* HEADER */
+.gs-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+}
+.gs-header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  gap: 8px;
+}
+.gs-title {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  flex: 1;
+  text-align: center;
+  font-family: 'Poppins', 'Inter', sans-serif;
+}
+.gs-logo { display: flex; align-items: center; width: 36px; }
+.gs-logo-ball { font-size: 22px; }
+.gs-iconbtn {
+  width: 36px; height: 36px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg-elev-2);
+  border: none; border-radius: 12px;
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.gs-iconbtn:active { transform: scale(0.92); background: var(--border); }
+
+/* MAIN */
+.gs-main { flex: 1; padding-bottom: 88px; }
+.gs-page { padding: 14px 14px 24px; animation: gsFadeIn 0.25s ease; }
+@keyframes gsFadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+/* HERO */
+.gs-hero {
+  background: linear-gradient(135deg, var(--accent) 0%, #1B8F52 100%);
+  border-radius: var(--gs-radius-lg);
+  padding: 22px 18px;
+  margin-bottom: 18px;
+  color: #07150F;
+  position: relative;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.gs-root.dark .gs-hero { color: #04140C; }
+.gs-hero::after {
+  content: "🏏";
+  position: absolute;
+  font-size: 90px;
+  opacity: 0.12;
+  right: -10px;
+  top: -16px;
+  transform: rotate(18deg);
+}
+.gs-hero-eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.75;
+  margin: 0 0 4px;
+}
+.gs-hero-title {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.25;
+  margin: 0 0 16px;
+  font-family: 'Poppins', sans-serif;
+  max-width: 80%;
+}
+.gs-hero-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #0B0F0E;
+  color: #fff;
+  border: none;
+  border-radius: 14px;
+  padding: 12px 20px;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.gs-hero-btn:active { transform: scale(0.97); }
+
+/* SECTIONS */
+.gs-section { margin-bottom: 22px; }
+.gs-section-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 10px;
+}
+.gs-section-head h3 {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 14px; font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0;
+}
+.gs-link-btn {
+  display: flex; align-items: center; gap: 2px;
+  background: none; border: none;
+  color: var(--accent);
+  font-size: 13px; font-weight: 600;
+  cursor: pointer;
+  padding: 4px;
+}
+.gs-section-body { display: flex; flex-direction: column; gap: 10px; }
+
+/* CARDS */
+.gs-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--gs-radius);
+  padding: 14px;
+  box-shadow: var(--shadow);
+  transition: transform 0.12s ease;
+}
+.gs-card:active { transform: scale(0.985); }
+.gs-card-title { font-weight: 700; font-size: 15px; }
+.gs-card-sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+
+/* EMPTY */
+.gs-empty {
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 13px;
+  padding: 24px 12px;
+  background: var(--bg-elev);
+  border-radius: var(--gs-radius);
+  border: 1px dashed var(--border);
+}
+
+/* LIVE CARD */
+.gs-live-card {
+  border-left: 4px solid var(--accent);
+  position: relative;
+}
+.gs-live-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.08em;
+  color: var(--danger);
+  margin-bottom: 6px;
+}
+.gs-pulse-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--danger);
+  animation: gsPulse 1.4s infinite ease-in-out;
+}
+@keyframes gsPulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.7); } }
+.gs-live-teams { font-size: 13px; color: var(--text-dim); margin-bottom: 6px; }
+.gs-live-score { font-size: 14px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.gs-score-big { font-size: 22px; font-weight: 800; font-family: 'Poppins', sans-serif; color: var(--text); }
+.gs-overs-tag { font-size: 12px; color: var(--text-dim); }
+.gs-live-foot { font-size: 12px; color: var(--accent); margin-top: 8px; font-weight: 600; }
+
+/* RECENT CARD */
+.gs-recent-card {}
+.gs-recent-top {
+  display: flex; justify-content: space-between;
+  font-size: 11px; color: var(--text-faint); margin-bottom: 8px;
+}
+.gs-recent-top span { display: flex; align-items: center; gap: 4px; }
+.gs-recent-teams { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.gs-team-line {
+  display: flex; justify-content: space-between;
+  font-size: 14px; font-weight: 600;
+}
+.gs-team-line.winner { color: var(--accent); }
+.gs-win-check { display: inline; vertical-align: -1px; }
+.gs-team-line-score { font-weight: 700; font-family: 'Poppins', sans-serif; }
+.gs-recent-result {
+  font-size: 12px; color: var(--text-dim);
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.gs-top-performer {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--accent-2);
+  margin-top: 6px; font-weight: 600;
+}
+.gs-tp-stat { color: var(--text-dim); font-weight: 500; }
+
+/* TOUR CARD */
+.gs-tour-card {
+  display: flex; align-items: center; gap: 12px;
+  cursor: pointer;
+}
+.gs-tour-icon {
+  width: 40px; height: 40px; border-radius: 12px;
+  background: linear-gradient(135deg, var(--accent-2), #E0890A);
+  display: flex; align-items: center; justify-content: center;
+  color: #1A1300; flex-shrink: 0;
+}
+.gs-chevron { margin-left: auto; color: var(--text-faint); }
+
+/* TEAM STRIP */
+.gs-team-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+.gs-team-chip {
+  flex-shrink: 0;
+  display: flex; align-items: center; gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 8px 14px 8px 8px;
+}
+.gs-team-chip-badge {
+  width: 28px; height: 28px; border-radius: 8px;
+  background: var(--team-color, var(--accent));
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 800; color: #07150F;
+}
+.gs-team-chip-name { font-size: 13px; font-weight: 700; }
+
+/* BOTTOM NAV */
+.gs-bottomnav {
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  max-width: 480px; margin: 0 auto;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-around;
+  padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+  z-index: 50;
+}
+.gs-nav-item {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: none; border: none; color: var(--text-faint);
+  font-size: 11px; font-weight: 600;
+  padding: 4px 10px; cursor: pointer;
+  transition: color 0.15s ease;
+}
+.gs-nav-item.active { color: var(--accent); }
+.gs-nav-fab {
+  width: 54px; height: 54px; border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), #1B8F52);
+  border: none; color: #06150E;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 6px 16px rgba(55,214,122,0.4);
+  margin-top: -22px;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.gs-nav-fab:active { transform: scale(0.92); }
+
+/* FORMS */
+.gs-form-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--gs-radius-lg);
+  padding: 18px;
+  box-shadow: var(--shadow);
+}
+.gs-form-title {
+  font-size: 17px; font-weight: 800; margin: 0 0 16px;
+  font-family: 'Poppins', sans-serif;
+}
+.gs-label {
+  display: block; font-size: 12px; font-weight: 700;
+  color: var(--text-dim); margin: 14px 0 6px;
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.gs-input {
+  width: 100%;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 15px;
+  color: var(--text);
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.gs-input:focus { border-color: var(--accent); }
+.gs-warning {
+  background: rgba(255,92,92,0.12);
+  color: var(--danger);
+  font-size: 12px; font-weight: 600;
+  padding: 8px 12px; border-radius: 10px; margin-top: 8px;
+}
+
+.gs-color-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.gs-color-dot {
+  width: 32px; height: 32px; border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+.gs-color-dot.selected { border-color: var(--text); transform: scale(1.1); }
+
+.gs-player-input-row { display: flex; gap: 8px; }
+.gs-player-input-row .gs-input { flex: 1; }
+.gs-btn-square {
+  width: 46px; height: 46px; flex-shrink: 0;
+  background: var(--accent); border: none; border-radius: 12px;
+  color: #06150E; display: flex; align-items: center; justify-content: center;
+  cursor: pointer;
+}
+.gs-player-list {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;
+}
+.gs-player-tag {
+  display: flex; align-items: center; gap: 6px;
+  background: var(--bg-elev-2);
+  border-radius: 10px; padding: 6px 10px;
+  font-size: 13px;
+}
+.gs-player-tag button { background: none; border: none; color: var(--text-faint); cursor: pointer; display: flex; }
+
+.gs-form-actions {
+  display: flex; gap: 10px; margin-top: 20px;
+}
+.gs-btn-primary, .gs-btn-secondary {
+  flex: 1;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  font-weight: 700; font-size: 14px;
+  border: none; cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+.gs-btn-primary {
+  background: linear-gradient(135deg, var(--accent), #1B8F52);
+  color: #06150E;
+}
+.gs-btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+.gs-btn-primary:active:not(:disabled) { transform: scale(0.97); }
+.gs-btn-secondary {
+  background: var(--bg-elev-2);
+  color: var(--text);
+}
+.gs-btn-secondary:active { transform: scale(0.97); }
+.gs-full { width: 100%; margin-top: 18px; }
+
+/* OVERS / TOSS */
+.gs-overs-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.gs-overs-chip {
+  flex: 1; min-width: 56px;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px 0;
+  font-weight: 700; font-size: 15px; color: var(--text);
+  cursor: pointer;
+}
+.gs-overs-chip.selected { background: var(--accent); color: #06150E; border-color: var(--accent); }
+.gs-overs-custom {
+  flex: 1.4; min-width: 80px;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px; font-size: 14px; color: var(--text);
+  outline: none; text-align: center;
+}
+.gs-toss-row { display: flex; gap: 10px; }
+.gs-toss-btn {
+  flex: 1; padding: 12px; border-radius: 12px;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  font-weight: 700; color: var(--text); cursor: pointer;
+}
+.gs-toss-btn.selected { background: var(--accent); color: #06150E; border-color: var(--accent); }
+
+/* TEAMS LIST */
+.gs-add-team-btn {
+  width: 100%;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: var(--card); border: 2px dashed var(--border);
+  border-radius: var(--gs-radius); padding: 16px;
+  font-weight: 700; color: var(--accent); cursor: pointer;
+  margin-bottom: 16px;
+}
+.gs-teams-list { display: flex; flex-direction: column; gap: 12px; }
+.gs-team-card-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.gs-team-badge-lg {
+  width: 46px; height: 46px; border-radius: 14px;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: 16px; color: #07150F; flex-shrink: 0;
+}
+.gs-team-card-info { flex: 1; }
+.gs-player-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.gs-player-chip {
+  font-size: 11px; padding: 4px 9px; border-radius: 8px;
+  background: var(--bg-elev-2); color: var(--text-dim);
+}
+.gs-player-chip.more { background: transparent; border: 1px dashed var(--border); }
+.gs-delete-link { color: var(--danger); font-size: 12px; padding: 0; }
+
+/* LIVE MATCH SCREEN */
+.gs-live-page { padding-bottom: 14px; }
+.gs-match-bar {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--gs-radius); padding: 12px 14px; margin-bottom: 12px;
+}
+.gs-match-bar-row { display: flex; align-items: center; gap: 8px; }
+.gs-team-tag {
+  font-size: 12px; font-weight: 800; padding: 5px 10px; border-radius: 8px; color: #07150F;
+}
+.gs-team-tag.outline { background: transparent; border: 1px solid var(--border); color: var(--text-dim); }
+.gs-vs { font-size: 11px; color: var(--text-faint); }
+.gs-inning-tag {
+  margin-left: auto; font-size: 11px; font-weight: 700;
+  background: var(--bg-elev-2); padding: 4px 8px; border-radius: 8px; color: var(--text-dim);
+}
+.gs-target-line { font-size: 12px; color: var(--accent-2); font-weight: 600; margin-top: 8px; }
+
+.gs-scoreboard {
+  background: linear-gradient(135deg, var(--bg-elev) 0%, var(--bg-elev-2) 100%);
+  border: 1px solid var(--border);
+  border-radius: var(--gs-radius-lg);
+  padding: 18px; margin-bottom: 12px;
+  text-align: center;
+}
+.gs-score-main {
+  font-family: 'Poppins', sans-serif;
+  font-size: 48px; font-weight: 800; line-height: 1;
+  margin-bottom: 10px;
+}
+.gs-score-sep { color: var(--text-faint); margin: 0 4px; }
+.gs-score-wkts { color: var(--danger); }
+.gs-score-meta { display: flex; justify-content: center; gap: 24px; }
+.gs-score-meta-item { display: flex; flex-direction: column; gap: 2px; }
+.gs-meta-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); }
+.gs-meta-val { font-size: 15px; font-weight: 700; font-family: 'Poppins', sans-serif; }
+
+.gs-this-over {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 12px; overflow-x: auto;
+}
+.gs-this-over-label { font-size: 12px; color: var(--text-dim); font-weight: 600; flex-shrink: 0; }
+.gs-balls-row { display: flex; gap: 6px; }
+.gs-ball-pill {
+  flex-shrink: 0;
+  min-width: 28px; height: 28px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700;
+  background: var(--bg-elev-2); color: var(--text);
+  border: 1px solid var(--border);
+}
+.gs-ball-pill.boundary { background: rgba(55,214,122,0.18); color: var(--accent); border-color: var(--accent); }
+.gs-ball-pill.wicket { background: rgba(255,92,92,0.18); color: var(--danger); border-color: var(--danger); }
+.gs-ball-pill.extra { background: rgba(255,210,63,0.15); color: var(--accent-2); border-color: var(--accent-2); font-size: 10px; }
+.gs-this-over-empty { font-size: 12px; color: var(--text-faint); }
+
+.gs-players-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px;
+}
+.gs-player-box {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 14px; padding: 10px 12px;
+}
+.gs-player-box.bowler-box { grid-column: 1 / -1; background: var(--bg-elev-2); }
+.gs-player-box.striker { border-color: var(--accent); }
+.gs-player-box-head {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; color: var(--text-dim); margin-bottom: 4px;
+}
+.gs-player-box.striker .gs-player-box-head { color: var(--accent); }
+.gs-player-box-stats { font-size: 18px; font-weight: 800; font-family: 'Poppins', sans-serif; }
+.gs-player-box-sub { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+
+.gs-scoring-panel {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--gs-radius-lg); padding: 14px;
+}
+.gs-pending-extra {
+  display: flex; justify-content: space-between; align-items: center;
+  background: rgba(255,210,63,0.15); color: var(--accent-2);
+  border-radius: 10px; padding: 8px 12px; font-size: 13px; font-weight: 700;
+  margin-bottom: 10px;
+}
+.gs-pending-extra button { background: none; border: none; color: inherit; cursor: pointer; display: flex; }
+.gs-run-buttons {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 10px;
+}
+.gs-run-btn {
+  aspect-ratio: 1; border-radius: 16px;
+  background: var(--bg-elev-2); border: 1px solid var(--border);
+  font-size: 22px; font-weight: 800; color: var(--text);
+  font-family: 'Poppins', sans-serif;
+  cursor: pointer; transition: transform 0.1s ease;
+}
+.gs-run-btn:active { transform: scale(0.9); }
+.gs-run-btn.boundary { background: rgba(77,150,255,0.15); color: var(--info); border-color: var(--info); }
+.gs-run-btn.six { background: rgba(55,214,122,0.18); color: var(--accent); border-color: var(--accent); }
+.gs-action-buttons {
+  display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;
+}
+.gs-action-btn {
+  padding: 12px 6px; border-radius: 12px;
+  font-size: 12px; font-weight: 700;
+  background: var(--bg-elev-2); border: 1px solid var(--border); color: var(--text);
+  cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;
+}
+.gs-action-btn.wicket { background: rgba(255,92,92,0.15); color: var(--danger); border-color: var(--danger); grid-column: 1 / -1; padding: 14px; font-size: 14px; }
+.gs-action-btn.extra.active { background: var(--accent-2); color: #1A1300; border-color: var(--accent-2); }
+.gs-action-btn.undo { grid-column: 1 / -1; background: var(--bg-elev); }
+.gs-action-btn:active { transform: scale(0.96); }
+.gs-action-btn:disabled { opacity: 0.4; }
+
+.gs-innings-end-card {
+  background: var(--card); border: 1px solid var(--accent);
+  border-radius: var(--gs-radius-lg); padding: 18px; text-align: center;
+}
+.gs-innings-end-card h3 { margin: 0 0 6px; font-family: 'Poppins', sans-serif; }
+.gs-innings-end-card p { color: var(--text-dim); margin: 0; }
+
+.gs-complete-banner {
+  display: flex; align-items: center; gap: 12px;
+  background: linear-gradient(135deg, var(--accent-2), #E0890A);
+  color: #1A1300; border-radius: var(--gs-radius-lg);
+  padding: 16px; margin-bottom: 14px;
+}
+.gs-complete-title { font-weight: 800; font-size: 16px; }
+.gs-complete-sub { font-size: 13px; opacity: 0.85; }
+
+/* MODAL */
+.gs-modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+  display: flex; align-items: flex-end; justify-content: center;
+  z-index: 100;
+}
+.gs-modal {
+  background: var(--bg-elev); border-radius: 20px 20px 0 0;
+  width: 100%; max-width: 480px; padding: 16px;
+  max-height: 80vh; overflow-y: auto;
+  animation: gsSlideUp 0.25s ease;
+}
+@keyframes gsSlideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+.gs-modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.gs-modal-head h4 { margin: 0; font-size: 16px; font-weight: 800; font-family: 'Poppins', sans-serif; }
+.gs-modal-list { display: flex; flex-direction: column; gap: 8px; }
+.gs-modal-list-item {
+  background: var(--bg-elev-2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 14px; text-align: left;
+  font-size: 14px; font-weight: 600; color: var(--text); cursor: pointer;
+}
+.gs-modal-list-item:active { background: var(--accent); color: #06150E; }
+
+/* HISTORY */
+.gs-search-box {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 14px; padding: 12px 14px; margin-bottom: 14px;
+  color: var(--text-faint);
+}
+.gs-search-box input {
+  flex: 1; background: none; border: none; outline: none;
+  font-size: 14px; color: var(--text);
+}
+
+/* SCORECARD */
+.gs-scorecard-header {
+  text-align: center; margin-bottom: 14px;
+}
+.gs-sc-teams { font-size: 18px; font-weight: 800; font-family: 'Poppins', sans-serif; }
+.gs-sc-result { color: var(--accent); font-weight: 700; font-size: 14px; margin: 4px 0; }
+.gs-sc-meta { font-size: 12px; color: var(--text-faint); }
+.gs-sc-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.gs-sc-tab {
+  flex: 1; padding: 10px; border-radius: 12px;
+  background: var(--bg-elev-2); border: 1px solid var(--border);
+  font-size: 12px; font-weight: 700; color: var(--text-dim); cursor: pointer;
+}
+.gs-sc-tab.active { background: var(--accent); color: #06150E; border-color: var(--accent); }
+.gs-sc-total {
+  font-size: 28px; font-weight: 800; font-family: 'Poppins', sans-serif;
+  text-align: center; margin-bottom: 14px;
+}
+.gs-sc-overs { font-size: 14px; color: var(--text-dim); font-weight: 600; margin-left: 6px; }
+.gs-sc-rr { display: block; font-size: 12px; color: var(--text-faint); font-weight: 500; margin-top: 4px; }
+.gs-sc-table-wrap { margin-bottom: 16px; }
+.gs-sc-table-title {
+  font-size: 12px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--text-dim); margin-bottom: 8px;
+}
+.gs-sc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.gs-sc-table th {
+  text-align: right; padding: 6px 4px; font-size: 11px;
+  color: var(--text-faint); border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.gs-sc-table th:first-child { text-align: left; }
+.gs-sc-table td { padding: 8px 4px; border-bottom: 1px solid var(--border); }
+.gs-sc-table .gs-num { text-align: right; font-family: 'Poppins', sans-serif; }
+.gs-sc-table .gs-num.strong { font-weight: 800; }
+.gs-sc-bat-name { font-weight: 700; }
+.gs-sc-howout { font-size: 11px; color: var(--text-faint); }
+.gs-top-performer-card {
+  display: flex; align-items: center; gap: 12px; color: var(--accent-2);
+  margin-bottom: 14px;
+}
+.gs-sc-actions { display: flex; gap: 10px; margin-bottom: 10px; }
+
+/* TOURNAMENTS */
+.gs-tour-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; color: var(--accent-2); }
+.gs-tour-header h3 { margin: 0; font-family: 'Poppins', sans-serif; font-size: 18px; color: var(--text); }
+.gs-points-table-wrap { overflow-x: auto; }
+.gs-points-table th, .gs-points-table td { padding: 8px 6px; }
+.gs-pt-team { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 12px; }
+.gs-team-badge-xs {
+  width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 9px; font-weight: 800; color: #07150F;
+}
+.gs-team-badge-sm {
+  width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 800; color: #07150F;
+}
+.gs-schedule-card { display: flex; justify-content: space-between; align-items: center; }
+.gs-schedule-teams { font-weight: 700; font-size: 14px; }
+.gs-schedule-date { font-size: 12px; color: var(--text-dim); }
+.gs-team-select-list { display: flex; flex-direction: column; gap: 8px; }
+.gs-team-select-item {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 12px; padding: 10px 12px;
+  font-size: 14px; font-weight: 600; color: var(--text); cursor: pointer;
+}
+.gs-team-select-item.selected { border-color: var(--accent); background: rgba(55,214,122,0.08); }
+.gs-check-icon { margin-left: auto; color: var(--accent); }
+`;
